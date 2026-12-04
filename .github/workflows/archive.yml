@@ -210,7 +210,8 @@ jobs:
           FORMAT='bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][height<=1080]'
 
           #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(title).180s [%(id)s].%(ext)s'
-          OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+          #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d)s_%(timestamp-18000>%H%M%S)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
 
           COMMON_ARGS=(
             --js-runtimes node
