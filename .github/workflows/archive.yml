@@ -211,7 +211,7 @@ jobs:
 
           #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(title).180s [%(id)s].%(ext)s'
           #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
-          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d)s_%(timestamp-18000>%H%M%S)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d)s - %(title).180s [%(id)s].%(ext)s'
 
           COMMON_ARGS=(
             --js-runtimes node
@@ -225,6 +225,7 @@ jobs:
             --no-overwrites
             --merge-output-format mp4
             --embed-thumbnail
+            --parse-metadata "%(timestamp>%Y%m%dT%H%M%SZ)s:%(meta_creation_time)s"
             --add-metadata
             --concurrent-fragments 2
             --force-ipv4
