@@ -485,7 +485,7 @@ jobs:
           # ------------------------
           # NO MODIFICAR: conserva la organización de videos
           # por nombre de uploader, fecha y hora de Perú.
-          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d_%H%M%S)s - %(title).180s [%(id)s].%(ext)s'
+          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d)s - %(title).180s [%(id)s].%(ext)s'
 
           # ------------------------
           # Argumentos comunes
