@@ -1,0 +1,714 @@
+
+# ============================================================
+# YOUTUBE ARCHIVE - WORKFLOW INDEPENDIENTE POR CANAL
+#
+# PARA AGREGAR OTRO CANAL:
+# 1. Copia este archivo con un nombre nuevo.
+# 2. Busca todos los comentarios que dicen CAMBIAR.
+# 3. Modifica únicamente los valores indicados.
+# 4. Crea el archivo TXT correspondiente dentro de canales/.
+#
+# NO MODIFICAR:
+# El funcionamiento de las descargas, cookies, metadatos,
+# miniaturas, FFmpeg, rclone, historial y backups.
+# ============================================================
+
+# ------------------------------------------------------------
+# CAMBIAR: Nombre que aparecerá en GitHub Actions.
+# Ejemplo: YouTube Archive - FLO ASMR
+# ------------------------------------------------------------
+name: YouTube Archive - Joyce ASMR
+
+on:
+  workflow_dispatch:
+
+  schedule:
+    # OPCIONAL: Cambiar el horario de ejecución.
+    # Actualmente se ejecuta cada 30 minutos.
+  - cron: "17 */6 * * *"
+    timezone: "America/Lima"
+# ============================================================
+# CONCURRENCIA DEL CANAL
+# ============================================================
+
+concurrency:
+  # CAMBIAR: Identificador exclusivo para cada canal.
+  # No repetir este valor en otros workflows independientes.
+  # Ejemplo: youtube-archive-canal-floasmr
+  group: youtube-archive-canal-floasmr
+
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  download-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    # ========================================================
+    # CONFIGURACIÓN DEL CANAL
+    # ========================================================
+    env:
+
+      # CAMBIAR: Identificador interno permanente del canal.
+      # También determina el nombre de su carpeta de backups.
+      # Ejemplo: canal-floasmr
+      CHANNEL_KEY: "canal-floasmr"
+
+      # CAMBIAR: Ruta del archivo TXT del canal.
+      # Debe coincidir exactamente con el archivo que creaste
+      # dentro de la carpeta canales/.
+      # Ejemplo: canales/canal-floasmr.txt
+      CHANNEL_FILE: "canales/canal-floasmr.txt"
+
+      # CAMBIAR: ID permanente del canal de YouTube.
+      # Debe ser el identificador UC... correspondiente.
+      # No colocar el @usuario ni la URL completa.
+      # Ejemplo: Uxxxxxxxxxxxxxxxxxxxxxx
+      EXPECTED_CHANNEL_ID: "UCHdDGlROrbk9saotVVgwpOA"
+
+      # CAMBIAR: Nombre del archivo de historial exclusivo.
+      # Debe tener un nombre diferente para cada canal.
+      # Ejemplo: archive-floasmr.txt
+      ARCHIVE_NAME: "archive-floasmr.txt"
+
+      # CAMBIAR: Nombre descriptivo para el informe final.
+      # Ejemplo: FLO ASMR
+      CHANNEL_DISPLAY_NAME: "FLO ASMR"
+
+      # NO MODIFICAR: Secretos compartidos de GitHub.
+      RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG }}
+      YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
+
+    steps:
+
+      # ========================
+      # REPOSITORIO
+      # ========================
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      # ========================
+      # VALIDAR CANAL
+      # ========================
+      - name: Validate channel configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -s "$CHANNEL_FILE" ]]; then
+            echo "::error::No existe el archivo $CHANNEL_FILE o está vacío."
+            exit 1
+          fi
+
+          # Leer las URLs activas ignorando comentarios.
+          # Se admiten los comentarios reconocidos por yt-dlp:
+          # #, ; y ]
+          mapfile -t CHANNEL_URLS < <(
+            sed 's/\r$//' "$CHANNEL_FILE" |
+            grep -Ev '^[[:space:]]*(#|;|\]|$)' || true
+          )
+
+          if [[ "${#CHANNEL_URLS[@]}" -ne 1 ]]; then
+            echo "::error::El archivo debe contener exactamente una URL activa."
+            exit 1
+          fi
+
+          CHANNEL_URL="${CHANNEL_URLS[0]}"
+
+          EXPECTED_URL="https://www.youtube.com/channel/${EXPECTED_CHANNEL_ID}"
+
+          if [[ "$CHANNEL_URL" != "$EXPECTED_URL" ]]; then
+            echo "::error::La URL no corresponde al ID permanente configurado."
+            echo "::error::URL esperada: $EXPECTED_URL"
+            exit 1
+          fi
+
+          echo "===== CONFIGURACIÓN DEL CANAL ====="
+          echo "Canal: $CHANNEL_KEY"
+          echo "Archivo: $CHANNEL_FILE"
+          echo "ID: $EXPECTED_CHANNEL_ID"
+          echo "URL: $CHANNEL_URL"
+          echo "Configuración validada."
+
+      # ========================
+      # NODE.JS
+      # ========================
+      # NO MODIFICAR
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      # ========================
+      # PYTHON
+      # ========================
+      # NO MODIFICAR
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      # ========================
+      # DEPENDENCIAS
+      # ========================
+      # NO MODIFICAR
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python -m pip install --upgrade "yt-dlp[default]"
+
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg rclone
+
+          echo "===== VERSIONES INSTALADAS ====="
+          yt-dlp --version
+          rclone version
+          ffmpeg -version | head -n 1
+          node --version
+
+      # ========================
+      # CONFIGURACION RCLONE
+      # ========================
+      # NO MODIFICAR
+      - name: Setup rclone
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "${RCLONE_CONFIG_B64:-}" ]]; then
+            echo "::error::Falta configurar el secreto RCLONE_CONFIG."
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.config/rclone"
+          chmod 700 "$HOME/.config/rclone"
+
+          if ! printf '%s' "$RCLONE_CONFIG_B64" \
+            | base64 --decode \
+            > "$HOME/.config/rclone/rclone.conf"; then
+
+            echo "::error::No se pudo decodificar RCLONE_CONFIG."
+            exit 1
+          fi
+
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+
+          if ! rclone listremotes | grep -Fxq "gdrive:"; then
+            echo "::error::No se encontró el remoto gdrive."
+            exit 1
+          fi
+
+          echo "Configuración de rclone cargada."
+
+      # ========================
+      # COOKIES OBLIGATORIAS
+      # ========================
+      # NO MODIFICAR
+      - name: Setup and validate YouTube cookies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          COOKIE_FILE="$RUNNER_TEMP/youtube-cookies.txt"
+          AUTH_CHECK_JSON="$RUNNER_TEMP/youtube-auth-check.json"
+
+          # ------------------------
+          # Comprobar secreto
+          # ------------------------
+          if [[ -z "${YOUTUBE_COOKIES_B64:-}" ]]; then
+            echo "::error::Falta configurar el secreto YOUTUBE_COOKIES."
+            echo "::error::Las descargas requieren obligatoriamente cookies."
+            exit 1
+          fi
+
+          # ------------------------
+          # Decodificar cookies
+          # ------------------------
+          if ! printf '%s' "$YOUTUBE_COOKIES_B64" \
+            | base64 --decode > "$COOKIE_FILE"; then
+
+            echo "::error::No se pudo decodificar YOUTUBE_COOKIES."
+            exit 1
+          fi
+
+          chmod 600 "$COOKIE_FILE"
+
+          if [[ ! -s "$COOKIE_FILE" ]]; then
+            echo "::error::El archivo de cookies está vacío."
+            exit 1
+          fi
+
+          # ------------------------
+          # Validar formato Netscape
+          # ------------------------
+          if ! head -n 1 "$COOKIE_FILE" \
+            | grep -Eq '^# (HTTP Cookie File|Netscape HTTP Cookie File)$'; then
+
+            echo "::error::Las cookies no están en formato Netscape."
+            exit 1
+          fi
+
+          # ------------------------
+          # Validar estructura y cookies
+          # de autenticación de YouTube
+          # ------------------------
+          if ! awk -F '\t' '
+            {
+              cookie_line = $0
+
+              if (cookie_line ~ /^#HttpOnly_/) {
+                sub(/^#HttpOnly_/, "", cookie_line)
+              } else if (cookie_line ~ /^#/ || cookie_line ~ /^[[:space:]]*$/) {
+                next
+              }
+
+              field_count = split(cookie_line, fields, "\t")
+
+              if (field_count != 7) {
+                malformed = 1
+                next
+              }
+
+              domain = fields[1]
+              name = fields[6]
+              value = fields[7]
+
+              if (domain ~ /(^|[.])youtube[.]com$/ && value != "") {
+                if (name == "LOGIN_INFO") {
+                  login_info = 1
+                }
+
+                if (name == "SAPISID") {
+                  sapisid = 1
+                }
+
+                if (name == "__Secure-1PAPISID") {
+                  secure_1p = 1
+                }
+
+                if (name == "__Secure-3PAPISID") {
+                  secure_3p = 1
+                }
+              }
+            }
+
+            END {
+              if (malformed) {
+                exit 2
+              }
+
+              if (!login_info || !(sapisid || secure_1p || secure_3p)) {
+                exit 1
+              }
+            }
+          ' "$COOKIE_FILE"; then
+
+            echo "::error::El archivo no contiene cookies de autenticación válidas."
+            echo "::error::Comprueba la exportación de tu sesión de YouTube."
+            exit 1
+          fi
+
+          # ------------------------
+          # Comprobar autenticación real
+          # mediante una lista privada
+          # ------------------------
+          echo "Comprobando que YouTube acepte la sesión..."
+
+          if ! yt-dlp \
+            --js-runtimes node \
+            --cookies "$COOKIE_FILE" \
+            --flat-playlist \
+            --playlist-end 1 \
+            --skip-download \
+            --dump-single-json \
+            "https://www.youtube.com/playlist?list=LL" \
+            > "$AUTH_CHECK_JSON"; then
+
+            echo "::error::YouTube rechazó la sesión proporcionada."
+            echo "::error::Las cookies pueden estar caducadas o invalidadas."
+            exit 1
+          fi
+
+          if ! python - "$AUTH_CHECK_JSON" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          auth_file = Path(sys.argv[1])
+
+          try:
+              with auth_file.open("r", encoding="utf-8") as file:
+                  data = json.load(file)
+          except (OSError, json.JSONDecodeError):
+              print("ERROR: YouTube no devolvió un JSON válido.")
+              raise SystemExit(1)
+
+          if not isinstance(data, dict):
+              print("ERROR: Respuesta de YouTube inesperada.")
+              raise SystemExit(1)
+
+          if data.get("_type") != "playlist" or data.get("id") != "LL":
+              print("ERROR: No se verificó el acceso autenticado.")
+              raise SystemExit(1)
+          PY
+          then
+            echo "::error::No se pudo verificar la autenticación de YouTube."
+            exit 1
+          fi
+
+          # ------------------------
+          # Registrar archivo temporal
+          # ------------------------
+          echo "YOUTUBE_COOKIES_FILE=$COOKIE_FILE" >> "$GITHUB_ENV"
+
+          echo "Cookies cargadas y autenticación verificada."
+
+      # ========================
+      # PREPARAR HISTORIAL
+      # ========================
+      # NO MODIFICAR
+      # CHANNEL_KEY y ARCHIVE_NAME determinan automáticamente
+      # las rutas de este canal en Google Drive.
+      - name: Restore and validate channel archive
+        id: archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REMOTE="gdrive:YouTubeArchive"
+
+          ARCHIVE_REMOTE="$REMOTE/archive/$ARCHIVE_NAME"
+          BACKUP_REMOTE="$REMOTE/archive-backups/$CHANNEL_KEY"
+
+          # ------------------------
+          # Crear directorios remotos
+          # ------------------------
+          rclone mkdir "$REMOTE"
+          rclone mkdir "$REMOTE/archive"
+          rclone mkdir "$REMOTE/archive-backups"
+          rclone mkdir "$BACKUP_REMOTE"
+
+          # ------------------------
+          # Buscar historial individual
+          # ------------------------
+          REMOTE_ARCHIVES="$(rclone lsf "$REMOTE/archive" --files-only)"
+
+          if printf '%s\n' "$REMOTE_ARCHIVES" \
+            | grep -Fxq "$ARCHIVE_NAME"; then
+
+            echo "Restaurando historial de $CHANNEL_KEY..."
+
+            rclone copyto "$ARCHIVE_REMOTE" "$ARCHIVE_NAME"
+
+            if [[ ! -s "$ARCHIVE_NAME" ]]; then
+              echo "::error::El historial remoto está vacío."
+              echo "::error::Se detiene el proceso para proteger el historial."
+              exit 1
+            fi
+
+            ARCHIVE_EXISTED=true
+
+          else
+
+            # ------------------------
+            # Comprobar backups existentes
+            # ------------------------
+            BACKUP_FILES="$(rclone lsf "$BACKUP_REMOTE" --files-only)"
+
+            if [[ -n "$BACKUP_FILES" ]]; then
+              echo "::error::No existe el historial principal, pero hay backups."
+              echo "::error::Recupera una copia antes de continuar."
+              exit 1
+            fi
+
+            echo "::warning::No existe un historial previo para $CHANNEL_KEY."
+            echo "Se inicializará un historial independiente."
+
+            : > "$ARCHIVE_NAME"
+
+            ARCHIVE_EXISTED=false
+          fi
+
+          # ------------------------
+          # Guardar copia local anterior
+          # ------------------------
+          cp "$ARCHIVE_NAME" archive.before.txt
+
+          mkdir -p downloads
+
+          echo "archive_existed=$ARCHIVE_EXISTED" >> "$GITHUB_OUTPUT"
+
+          echo "Historial preparado correctamente."
+          echo "Archivo: $ARCHIVE_NAME"
+          echo "Canal: $CHANNEL_KEY"
+
+      # ========================
+      # DESCARGAS AUTENTICADAS
+      # ========================
+      # NO MODIFICAR
+      - name: Download channel videos
+        id: download
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          DOWNLOAD_ERRORS=0
+
+          # ------------------------
+          # Verificar entradas obligatorias
+          # ------------------------
+          if [[ ! -s "$CHANNEL_FILE" ]]; then
+            echo "::error::El archivo del canal no existe o está vacío."
+            exit 1
+          fi
+
+          if [[ -z "${YOUTUBE_COOKIES_FILE:-}" \
+            || ! -s "${YOUTUBE_COOKIES_FILE:-/nonexistent}" ]]; then
+
+            echo "::error::No existe un archivo de cookies válido."
+            echo "::error::Se cancela la descarga."
+            exit 1
+          fi
+
+          # ------------------------
+          # Formato de descarga
+          # ------------------------
+          FORMAT='bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][height<=1080]'
+
+          # ------------------------
+          # Estructura de salida
+          # ------------------------
+          # NO MODIFICAR: conserva la organización de videos
+          # por nombre de uploader, fecha y hora de Perú.
+          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d_%H%M%S)s - %(title).180s [%(id)s].%(ext)s'
+
+          # ------------------------
+          # Argumentos comunes
+          # ------------------------
+          # NO MODIFICAR: configuración de descarga original.
+          COMMON_ARGS=(
+            --js-runtimes node
+            --cookies "$YOUTUBE_COOKIES_FILE"
+            --ignore-errors
+            --no-abort-on-error
+            --retries 10
+            --fragment-retries 10
+            --extractor-retries 5
+            --retry-sleep 5
+            --download-archive "$ARCHIVE_NAME"
+            --no-overwrites
+            --merge-output-format mp4
+            --embed-thumbnail
+            --parse-metadata "%(timestamp>%Y%m%dT%H%M%SZ)s:%(meta_creation_time)s"
+            --add-metadata
+            --concurrent-fragments 2
+            --force-ipv4
+            --http-chunk-size 10M
+            -f "$FORMAT"
+            -o "$OUTPUT"
+          )
+
+          # ------------------------
+          # Ejecutar descarga
+          # exclusivamente de este canal
+          # ------------------------
+          run_ytdlp() {
+            local label="$1"
+            shift
+
+            local status=0
+
+            echo "::group::${label}"
+
+            if yt-dlp "${COMMON_ARGS[@]}" "$@"; then
+              echo "Fase completada: ${label}"
+            else
+              status=$?
+
+              echo "::warning::La fase '${label}' terminó con código ${status}."
+              DOWNLOAD_ERRORS=1
+            fi
+
+            echo "::endgroup::"
+
+            return 0
+          }
+
+          run_ytdlp "Descarga autenticada: $CHANNEL_KEY" \
+            --sleep-requests 8 \
+            --sleep-interval 15 \
+            --max-sleep-interval 40 \
+            --retries 15 \
+            --fragment-retries 15 \
+            --extractor-retries 8 \
+            --retry-sleep 10 \
+            -a "$CHANNEL_FILE"
+
+          # ------------------------
+          # Resultado
+          # ------------------------
+          echo "download_errors=$DOWNLOAD_ERRORS" >> "$GITHUB_OUTPUT"
+
+          echo "===== RESUMEN DE DESCARGA ====="
+          echo "Canal: $CHANNEL_KEY"
+          echo "Archivo de entrada: $CHANNEL_FILE"
+          echo "Historial: $ARCHIVE_NAME"
+          echo "Errores: $DOWNLOAD_ERRORS"
+
+      # ========================
+      # SUBIR VIDEOS
+      # ========================
+      # NO MODIFICAR
+      - name: Upload videos to Google Drive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REMOTE="gdrive:YouTubeArchive"
+
+          if find downloads -type f -print -quit | grep -q .; then
+
+            echo "Subiendo vídeos de $CHANNEL_KEY a Google Drive..."
+
+            rclone copy downloads/ "$REMOTE/" \
+              --transfers 3 \
+              --checkers 6 \
+              --tpslimit 4 \
+              --drive-chunk-size 64M \
+              --checksum \
+              --retries 5 \
+              --retries-sleep 10s \
+              --log-level INFO
+
+            echo "Transferencia completada."
+
+          else
+            echo "No hay vídeos nuevos para subir."
+          fi
+
+      # ========================
+      # ACTUALIZAR HISTORIAL
+      # ========================
+      # NO MODIFICAR
+      - name: Backup and upload channel archive
+        shell: bash
+        env:
+          ARCHIVE_EXISTED: ${{ steps.archive.outputs.archive_existed }}
+        run: |
+          set -euo pipefail
+
+          REMOTE="gdrive:YouTubeArchive"
+
+          ARCHIVE_REMOTE="$REMOTE/archive/$ARCHIVE_NAME"
+          BACKUP_REMOTE="$REMOTE/archive-backups/$CHANNEL_KEY"
+
+          # ------------------------
+          # Comprobar cambios
+          # ------------------------
+          if cmp -s archive.before.txt "$ARCHIVE_NAME"; then
+
+            # Crear el historial remoto en la primera ejecución.
+            if [[ "$ARCHIVE_EXISTED" == "false" ]]; then
+
+              echo "Creando historial inicial remoto..."
+
+              rclone copyto "$ARCHIVE_NAME" "$ARCHIVE_REMOTE"
+
+              rclone cat "$ARCHIVE_REMOTE" | cmp - "$ARCHIVE_NAME"
+
+              echo "Historial inicial creado y verificado."
+
+            else
+              echo "No hay cambios en el historial."
+            fi
+
+            exit 0
+          fi
+
+          # ------------------------
+          # Respaldar historial anterior
+          # ------------------------
+          if [[ "$ARCHIVE_EXISTED" == "true" ]]; then
+
+            BACKUP_NAME="${ARCHIVE_NAME%.txt}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
+
+            rclone copyto \
+              archive.before.txt \
+              "$BACKUP_REMOTE/$BACKUP_NAME"
+
+            echo "Copia de seguridad creada: $BACKUP_NAME"
+          fi
+
+          # ------------------------
+          # Actualizar historial remoto
+          # ------------------------
+          rclone copyto "$ARCHIVE_NAME" "$ARCHIVE_REMOTE"
+
+          # ------------------------
+          # Verificar integridad
+          # ------------------------
+          rclone cat "$ARCHIVE_REMOTE" | cmp - "$ARCHIVE_NAME"
+
+          echo "Historial de $CHANNEL_KEY actualizado y verificado."
+
+      # ========================
+      # INFORME FINAL
+      # ========================
+      - name: Report download status
+        if: always()
+        shell: bash
+        env:
+          DOWNLOAD_ERRORS: ${{ steps.download.outputs.download_errors }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+
+          echo "=================================="
+
+          # NO CAMBIAR: utiliza el nombre configurado arriba.
+          echo "YouTube Archive - $CHANNEL_DISPLAY_NAME"
+
+          echo "Canal: $CHANNEL_KEY"
+          echo "Run ID: ${GITHUB_RUN_ID}"
+          echo "=================================="
+
+          if [[ "${DOWNLOAD_ERRORS:-}" == "1" ]]; then
+
+            echo "::warning::Hubo errores durante la descarga."
+            echo "Los vídeos descargados correctamente se procesaron por separado."
+
+          elif [[ "${JOB_STATUS:-}" != "success" ]]; then
+
+            echo "::error::El proceso del canal terminó con errores."
+            echo "Revisa los pasos anteriores."
+
+          else
+
+            echo "Descarga del canal completada sin errores reportados."
+
+          fi
+
+          echo "=================================="
+          echo "PROCESO FINALIZADO"
+          echo "=================================="
+
+          exit 0
+
+      # ========================
+      # LIMPIEZA DE CREDENCIALES
+      # ========================
+      # NO MODIFICAR
+      - name: Cleanup cookies
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/youtube-cookies.txt"
+          rm -f "$RUNNER_TEMP/youtube-auth-check.json"
+          rm -f cookies.txt
+
+          echo "Archivos locales de cookies eliminados."
