@@ -423,7 +423,7 @@ jobs:
           # ------------------------
           # Estructura de salida
           # ------------------------
-          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+          OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d)s - %(title).180s [%(id)s].%(ext)s'
 
           # ------------------------
           # Argumentos comunes
