@@ -17,7 +17,7 @@
 # CAMBIAR: Nombre que aparecerá en GitHub Actions.
 # Ejemplo: YouTube Archive - FLO ASMR
 # ------------------------------------------------------------
-name: YouTube Archive - Joyce ASMR
+name: YouTube Archive - FLO ASMR
 
 on:
   workflow_dispatch:
