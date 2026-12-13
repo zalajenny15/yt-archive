@@ -1,11 +1,19 @@
 
 name: YouTube Archive HYBRID
 
+# ============================================================
+# CONFIGURACIÓN DE EJECUCIÓN
+# ============================================================
 on:
+  # Permite iniciar el workflow manualmente.
   workflow_dispatch:
+
+  # Ejecución automática cada 30 minutos.
   schedule:
     - cron: "*/30 * * * *"
 
+# Evita ejecuciones simultáneas que puedan modificar
+# al mismo tiempo el historial de descargas.
 concurrency:
   group: youtube-archive
   cancel-in-progress: false
@@ -18,36 +26,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 350
 
-    env:
-      RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG }}
-      YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
-
     steps:
-      # ========================
-      # REPOSITORIO
-      # ========================
+
+      # ========================================================
+      # 1. REPOSITORIO
+      # ========================================================
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      # ========================
-      # NODE.JS
-      # ========================
+      # ========================================================
+      # 2. NODE.JS
+      # ========================================================
+      # Runtime JavaScript utilizado por yt-dlp para YouTube.
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
           node-version: "22"
 
-      # ========================
-      # PYTHON
-      # ========================
+      # ========================================================
+      # 3. PYTHON
+      # ========================================================
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
-      # ========================
-      # DEPENDENCIAS
-      # ========================
+      # ========================================================
+      # 4. DEPENDENCIAS
+      # ========================================================
       - name: Install dependencies
         shell: bash
         run: |
@@ -56,19 +62,25 @@ jobs:
           python -m pip install --upgrade "yt-dlp[default]"
 
           sudo apt-get update
-          sudo apt-get install -y ffmpeg rclone
+          sudo apt-get install -y --no-install-recommends ffmpeg rclone
 
+          echo "=================================="
           echo "===== VERSIONES INSTALADAS ====="
+          echo "=================================="
+
           yt-dlp --version
           rclone version
           ffmpeg -version | head -n 1
           node --version
+          python --version
 
-      # ========================
-      # CONFIGURACION RCLONE
-      # ========================
+      # ========================================================
+      # 5. CONFIGURACIÓN DE RCLONE
+      # ========================================================
       - name: Setup rclone
         shell: bash
+        env:
+          RCLONE_CONFIG_B64: ${{ secrets.RCLONE_CONFIG }}
         run: |
           set -euo pipefail
 
@@ -80,32 +92,47 @@ jobs:
           mkdir -p "$HOME/.config/rclone"
           chmod 700 "$HOME/.config/rclone"
 
-          printf '%s' "$RCLONE_CONFIG_B64" \
+          if ! printf '%s' "$RCLONE_CONFIG_B64" \
             | base64 --decode \
-            > "$HOME/.config/rclone/rclone.conf"
+            > "$HOME/.config/rclone/rclone.conf"; then
+
+            echo "::error::No se pudo decodificar RCLONE_CONFIG."
+            exit 1
+          fi
 
           chmod 600 "$HOME/.config/rclone/rclone.conf"
 
           if ! rclone listremotes | grep -Fxq "gdrive:"; then
-            echo "::error::No se encontró el remoto gdrive en la configuración de rclone."
+            echo "::error::No se encontró el remoto gdrive."
             exit 1
           fi
 
-          echo "Configuración de rclone cargada."
+          echo "Configuración de rclone cargada correctamente."
 
-      # ========================
-      # COOKIES OPCIONALES
-      # ========================
+      # ========================================================
+      # 6. COOKIES DE YOUTUBE
+      # ========================================================
+      # Las cookies son opcionales.
+      #
+      # Se utilizan exclusivamente durante los reintentos
+      # de los canales que presentaron errores detectables
+      # en la primera fase.
+      #
+      # El archivo se guarda fuera del repositorio.
       - name: Setup YouTube cookies
         shell: bash
+        env:
+          YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES }}
         run: |
           set -euo pipefail
 
           COOKIE_FILE="$RUNNER_TEMP/youtube-cookies.txt"
 
           if [[ -n "${YOUTUBE_COOKIES_B64:-}" ]]; then
+
             if ! printf '%s' "$YOUTUBE_COOKIES_B64" \
               | base64 --decode > "$COOKIE_FILE"; then
+
               echo "::error::No se pudo decodificar YOUTUBE_COOKIES."
               exit 1
             fi
@@ -117,21 +144,37 @@ jobs:
               exit 1
             fi
 
-            if ! head -n 1 "$COOKIE_FILE" \
-              | grep -Eq '^# (HTTP Cookie File|Netscape HTTP Cookie File)$'; then
+            if ! grep -Eq \
+              '^# (HTTP Cookie File|Netscape HTTP Cookie File)$' \
+              "$COOKIE_FILE"; then
+
               echo "::error::Las cookies no parecen estar en formato Netscape."
               exit 1
             fi
 
             echo "YOUTUBE_COOKIES_FILE=$COOKIE_FILE" >> "$GITHUB_ENV"
-            echo "Cookies cargadas en una carpeta temporal."
+
+            echo "Cookies cargadas correctamente."
+
           else
-            echo "No se configuraron cookies. Se intentará descargar sin ellas."
+
+            echo "No se configuraron cookies."
+            echo "Se intentará descargar sin autenticación."
+
           fi
 
-      # ========================
-      # PREPARAR HISTORIAL
-      # ========================
+      # ========================================================
+      # 7. RESTAURAR Y VALIDAR HISTORIAL
+      # ========================================================
+      #
+      # archive.txt permite identificar los vídeos descargados.
+      #
+      # Antes de iniciar:
+      # - Se recupera el historial de Google Drive.
+      # - Se comprueba que no esté vacío.
+      # - Se protege contra la pérdida accidental.
+      # - Se conserva una copia local del historial anterior.
+      #
       - name: Restore and validate archive
         id: archive
         shell: bash
@@ -147,6 +190,7 @@ jobs:
           REMOTE_FILES="$(rclone lsf "$REMOTE" --files-only)"
 
           if printf '%s\n' "$REMOTE_FILES" | grep -Fxq "archive.txt"; then
+
             echo "Restaurando historial remoto..."
 
             rclone copyto "$REMOTE/archive.txt" archive.txt
@@ -158,7 +202,9 @@ jobs:
             fi
 
             echo "archive_existed=true" >> "$GITHUB_OUTPUT"
+
           else
+
             BACKUP_FILES="$(rclone lsf "$BACKUPS" --files-only)"
 
             if [[ -n "$BACKUP_FILES" ]]; then
@@ -173,177 +219,427 @@ jobs:
             : > archive.txt
 
             echo "archive_existed=false" >> "$GITHUB_OUTPUT"
+
           fi
 
+          # Guardar el historial original antes de descargar.
           cp archive.txt archive.before.txt
+
           mkdir -p downloads
 
           echo "Historial preparado correctamente."
 
-      # ========================
-      # DESCARGAS
-      # ========================
+      # ========================================================
+      # 8. DESCARGAS DE YOUTUBE
+      # ========================================================
       - name: Download new videos
         id: download
         shell: bash
         run: |
+          # GitHub Actions activa automáticamente:
+          # -e -o pipefail para shell: bash.
+          #
+          # Aquí necesitamos desactivar -e porque debemos
+          # capturar los errores de yt-dlp sin detener el paso.
+          #
+          # pipefail y nounset permanecen habilitados.
           set -uo pipefail
+          set +e
 
-          FEED_ERRORS=0
-          CHANNEL_ERRORS=0
-          COOKIE_ERRORS=0
+          # ----------------------------------------------------
+          # VARIABLES DE CONTROL
+          # ----------------------------------------------------
 
-          HAS_CHANNELS=0
-          HAS_COOKIES=0
+          CHANNEL_COUNT=0
+          FAILED_CHANNEL_COUNT=0
 
+          COOKIE_RETRIED_COUNT=0
+          COOKIE_CLEAN_COUNT=0
+
+          UNRESOLVED_CHANNEL_COUNT=0
+
+          DOWNLOAD_ERRORS=0
+
+          # Comprobar archivo de canales.
           if [[ -s canales.txt ]]; then
             HAS_CHANNELS=1
+          else
+            HAS_CHANNELS=0
           fi
 
+          # Comprobar disponibilidad de cookies.
           if [[ -n "${YOUTUBE_COOKIES_FILE:-}" \
             && -s "${YOUTUBE_COOKIES_FILE:-/nonexistent}" ]]; then
+
             HAS_COOKIES=1
+          else
+            HAS_COOKIES=0
           fi
 
-          # Priorizar MP4/AVC1 y audio M4A.
-          # Si no están disponibles, probar alternativas hasta 1080p.
+          # ----------------------------------------------------
+          # SELECTOR DE FORMATOS
+          # ----------------------------------------------------
+          #
+          # Se conserva exactamente el selector original.
+          #
           FORMAT='bestvideo[ext=mp4][vcodec^=avc1][height<=1080]+bestaudio[ext=m4a][acodec^=mp4a]/best[ext=mp4][height<=1080]'
 
-          #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(title).180s [%(id)s].%(ext)s'
-          #OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+          # ----------------------------------------------------
+          # ESTRUCTURA DE CARPETAS Y NOMBRES
+          # ----------------------------------------------------
+          #
+          # Fecha y hora de Perú: UTC-5.
+          #
+          # Ejemplo:
+          #
+          # downloads/
+          #   Nombre del canal/
+          #     20261213_103000/
+          #       20261213 - Título [VIDEO_ID].mp4
+          #
+          # Se conserva tu estructura original.
+          #
+          # OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(title).180s [%(id)s].%(ext)s'
+          # OUTPUT='downloads/%(uploader)s/%(upload_date>%Y/%m/%d)s/%(upload_date)s - %(title).180s [%(id)s].%(ext)s'
+
           OUTPUT='downloads/%(uploader)s/%(timestamp-18000>%Y%m%d_%H%M%S)s/%(timestamp-18000>%Y%m%d)s - %(title).180s [%(id)s].%(ext)s'
 
+          # ----------------------------------------------------
+          # ARGUMENTOS COMUNES
+          # ----------------------------------------------------
+          #
+          # Se comparten entre las dos fases de descarga.
+          #
+          # No se utiliza --ignore-errors.
+          #
+          # --no-abort-on-error permite continuar procesando
+          # otros vídeos cuando alguno presenta errores.
+          #
           COMMON_ARGS=(
             --js-runtimes node
-            --ignore-errors
+
             --no-abort-on-error
+
             --retries 10
             --fragment-retries 10
             --extractor-retries 5
             --retry-sleep 5
+
             --download-archive archive.txt
             --no-overwrites
+
             --merge-output-format mp4
             --embed-thumbnail
+
             --parse-metadata "%(timestamp>%Y%m%dT%H%M%SZ)s:%(meta_creation_time)s"
             --add-metadata
+
             --concurrent-fragments 2
             --force-ipv4
             --http-chunk-size 10M
+
+            # Facilita el análisis de los registros.
+            --no-progress
+            --no-colors
+
             -f "$FORMAT"
             -o "$OUTPUT"
           )
 
+          # ----------------------------------------------------
+          # FUNCIÓN DE DESCARGA
+          # ----------------------------------------------------
+          #
+          # Comprueba dos fuentes de error:
+          #
+          # 1. Código de salida de yt-dlp.
+          # 2. Mensajes ERROR: presentes en su salida.
+          #
+          # stdout y stderr se registran mediante tee.
+          #
+          # PIPESTATUS permite obtener por separado:
+          # - Estado de yt-dlp.
+          # - Estado de tee.
+          #
           run_ytdlp() {
             local label="$1"
-            local category="$2"
-            shift 2
+            shift
 
-            local status=0
+            local log_file
+            local yt_status
+            local tee_status
+            local error_found=0
+
+            local -a pipeline_status
+
+            # Crear un registro temporal independiente.
+            if ! log_file="$(mktemp "$RUNNER_TEMP/yt-dlp-channel.XXXXXX")"; then
+              echo "::error::No se pudo crear el registro temporal."
+              return 1
+            fi
 
             echo "::group::${label}"
 
-            if yt-dlp "${COMMON_ARGS[@]}" "$@"; then
-              echo "Fase completada: ${label}"
-            else
-              status=$?
-              echo "::warning::La fase '${label}' terminó con código ${status}."
+            # Ejecutar yt-dlp y guardar toda su salida.
+            yt-dlp "${COMMON_ARGS[@]}" "$@" 2>&1 | tee "$log_file"
 
-              case "$category" in
-                feed)
-                  FEED_ERRORS=1
-                  ;;
-                channel)
-                  CHANNEL_ERRORS=1
-                  ;;
-                cookie)
-                  COOKIE_ERRORS=1
-                  ;;
-              esac
+            # IMPORTANTE:
+            # Capturar PIPESTATUS inmediatamente después del pipeline.
+            pipeline_status=("${PIPESTATUS[@]}")
+
+            yt_status="${pipeline_status[0]:-1}"
+            tee_status="${pipeline_status[1]:-1}"
+
+            # Buscar errores explícitos en la salida.
+            if grep -Eiq '(^|[[:space:]])ERROR:' "$log_file"; then
+              error_found=1
             fi
 
+            # Informar código de yt-dlp.
+            if [[ "$yt_status" -ne 0 ]]; then
+              echo "::warning::yt-dlp devolvió el código ${yt_status}."
+            fi
+
+            # Informar problemas al guardar el registro.
+            if [[ "$tee_status" -ne 0 ]]; then
+              echo "::warning::No se pudo guardar correctamente el registro."
+            fi
+
+            # Informar mensajes de error encontrados.
+            if [[ "$error_found" -eq 1 ]]; then
+              echo "::warning::Se detectaron mensajes ERROR: en la salida."
+            fi
+
+            echo "Registro temporal: ${log_file}"
+
             echo "::endgroup::"
+
+            # Cualquier señal de error activa el reintento.
+            if [[ "$yt_status" -ne 0 \
+              || "$tee_status" -ne 0 \
+              || "$error_found" -eq 1 ]]; then
+
+              return 1
+            fi
+
             return 0
           }
 
-          # ------------------------
-          # RSS / FEEDS PUBLICOS
-          # ------------------------
-          if [[ -s feeds.txt ]]; then
-            run_ytdlp "RSS y feeds" feed \
-              --sleep-requests 3 \
-              --sleep-interval 5 \
-              --max-sleep-interval 20 \
-              -a feeds.txt
-          else
-            echo "feeds.txt no existe o está vacío; se omite."
-          fi
+          # ----------------------------------------------------
+          # ARCHIVO TEMPORAL DE CANALES FALLIDOS
+          # ----------------------------------------------------
+          #
+          # No se crea ningún archivo permanente en el repositorio.
+          #
+          FAILED_CHANNELS_FILE="$RUNNER_TEMP/failed-youtube-channels.txt"
 
-          # ------------------------
-          # CANALES SIN COOKIES
-          # ------------------------
-          if [[ "$HAS_CHANNELS" == "1" ]]; then
-            if [[ "$HAS_COOKIES" == "1" ]]; then
-              # Este intento es preliminar: los fallos se
-              # vuelven a intentar en la fase autenticada.
-              run_ytdlp "Canales sin cookies (primer intento)" channel \
+          : > "$FAILED_CHANNELS_FILE"
+
+          # ----------------------------------------------------
+          # PRIMERA FASE: SIN COOKIES
+          # ----------------------------------------------------
+          #
+          # Cada canal se procesa individualmente.
+          #
+          # Si un canal presenta errores, se registra para
+          # el reintento autenticado.
+          #
+          if [[ "$HAS_CHANNELS" -eq 1 ]]; then
+
+            echo "=================================="
+            echo "===== PRIMERA FASE: SIN COOKIES ====="
+            echo "=================================="
+
+            while IFS= read -r channel || [[ -n "$channel" ]]; do
+
+              # Eliminar BOM UTF-8 y retorno de carro CRLF.
+              channel="${channel#$'\xef\xbb\xbf'}"
+              channel="${channel%$'\r'}"
+
+              # Eliminar espacios al principio y al final.
+              channel="${channel#"${channel%%[![:space:]]*}"}"
+              channel="${channel%"${channel##*[![:space:]]}"}"
+
+              # Ignorar líneas vacías.
+              [[ -z "$channel" ]] && continue
+
+              # Ignorar comentarios.
+              case "$channel" in
+                \#*|\;*|\]*)
+                  continue
+                  ;;
+              esac
+
+              CHANNEL_COUNT=$((CHANNEL_COUNT + 1))
+
+              echo "=================================="
+              echo "Procesando canal ${CHANNEL_COUNT}:"
+              echo "$channel"
+              echo "=================================="
+
+              if run_ytdlp "Canal sin cookies: ${channel}" \
                 --sleep-requests 5 \
                 --sleep-interval 10 \
                 --max-sleep-interval 30 \
-                -a canales.txt
+                "$channel"; then
+
+                echo "Canal finalizado sin errores detectados."
+
+              else
+
+                FAILED_CHANNEL_COUNT=$((FAILED_CHANNEL_COUNT + 1))
+
+                # Guardar el canal que necesita reintento.
+                printf '%s\n' "$channel" >> "$FAILED_CHANNELS_FILE"
+
+                echo "::warning::Canal registrado para reintento con cookies."
+                echo "Canal: ${channel}"
+
+              fi
+
+            done < canales.txt
+
+          else
+
+            echo "::warning::canales.txt no existe o está vacío."
+            echo "No hay canales para procesar."
+
+          fi
+
+          # ----------------------------------------------------
+          # SEGUNDA FASE: CON COOKIES
+          # ----------------------------------------------------
+          #
+          # Solamente se procesan los canales registrados
+          # durante la primera fase.
+          #
+          # archive.txt es compartido entre ambas fases.
+          #
+          # Por eso los vídeos que ya se descargaron
+          # correctamente no se vuelven a descargar.
+          #
+          if [[ "$FAILED_CHANNEL_COUNT" -gt 0 ]]; then
+
+            if [[ "$HAS_COOKIES" -eq 1 ]]; then
+
+              echo "=================================="
+              echo "===== SEGUNDA FASE: CON COOKIES ====="
+              echo "=================================="
+
+              echo "Canales pendientes: $FAILED_CHANNEL_COUNT"
+
+              while IFS= read -r channel || [[ -n "$channel" ]]; do
+
+                [[ -z "$channel" ]] && continue
+
+                COOKIE_RETRIED_COUNT=$((COOKIE_RETRIED_COUNT + 1))
+
+                echo "=================================="
+                echo "Reintentando con cookies:"
+                echo "$channel"
+                echo "=================================="
+
+                if run_ytdlp "Canal con cookies: ${channel}" \
+                  --cookies "$YOUTUBE_COOKIES_FILE" \
+                  --sleep-requests 8 \
+                  --sleep-interval 15 \
+                  --max-sleep-interval 40 \
+                  --retries 15 \
+                  --fragment-retries 15 \
+                  --extractor-retries 8 \
+                  --retry-sleep 10 \
+                  "$channel"; then
+
+                  COOKIE_CLEAN_COUNT=$((COOKIE_CLEAN_COUNT + 1))
+
+                  echo "Reintento finalizado sin errores detectados."
+
+                else
+
+                  UNRESOLVED_CHANNEL_COUNT=$((UNRESOLVED_CHANNEL_COUNT + 1))
+
+                  echo "::warning::El canal continúa presentando errores."
+                  echo "Canal: ${channel}"
+
+                fi
+
+              done < "$FAILED_CHANNELS_FILE"
+
             else
-              run_ytdlp "Canales sin cookies" cookie \
-                --sleep-requests 5 \
-                --sleep-interval 10 \
-                --max-sleep-interval 30 \
-                -a canales.txt
+
+              # No hay cookies disponibles.
+              echo "::warning::Existen canales fallidos, pero no hay cookies."
+
+              UNRESOLVED_CHANNEL_COUNT="$FAILED_CHANNEL_COUNT"
+
             fi
+
           else
-            echo "canales.txt no existe o está vacío; se omite."
+
+            echo "No se detectaron errores en la primera fase."
+            echo "No es necesario utilizar cookies."
+
           fi
 
-          # ------------------------
-          # CANALES CON COOKIES
-          # ------------------------
-          if [[ "$HAS_CHANNELS" == "1" && "$HAS_COOKIES" == "1" ]]; then
-            run_ytdlp "Canales con cookies (reintento)" cookie \
-              --cookies "$YOUTUBE_COOKIES_FILE" \
-              --sleep-requests 8 \
-              --sleep-interval 15 \
-              --max-sleep-interval 40 \
-              --retries 15 \
-              --fragment-retries 15 \
-              --extractor-retries 8 \
-              --retry-sleep 10 \
-              -a canales.txt
-          else
-            echo "Se omite la fase con cookies."
-          fi
+          # ----------------------------------------------------
+          # RESULTADO FINAL DE DESCARGAS
+          # ----------------------------------------------------
 
-          # Si no hay cookies, los errores de la fase de
-          # canales sin cookies sí deben reflejarse en el resultado.
-          DOWNLOAD_ERRORS=0
-
-          if [[ "$FEED_ERRORS" == "1" \
-            || "$CHANNEL_ERRORS" == "1" \
-            || "$COOKIE_ERRORS" == "1" ]]; then
+          if [[ "$UNRESOLVED_CHANNEL_COUNT" -gt 0 ]]; then
             DOWNLOAD_ERRORS=1
           fi
 
-          echo "download_errors=$DOWNLOAD_ERRORS" >> "$GITHUB_OUTPUT"
+          # Guardar resultados para el informe final.
+          {
+            echo "download_errors=$DOWNLOAD_ERRORS"
+            echo "channels_processed=$CHANNEL_COUNT"
+            echo "first_pass_failed=$FAILED_CHANNEL_COUNT"
+            echo "cookie_retried=$COOKIE_RETRIED_COUNT"
+            echo "cookie_clean=$COOKIE_CLEAN_COUNT"
+            echo "unresolved_channels=$UNRESOLVED_CHANNEL_COUNT"
+          } >> "$GITHUB_OUTPUT"
 
+          # ----------------------------------------------------
+          # RESUMEN DE DESCARGAS
+          # ----------------------------------------------------
+
+          echo "=================================="
           echo "===== RESUMEN DE DESCARGAS ====="
-          echo "Errores en feeds: $FEED_ERRORS"
-          echo "Errores en canales sin cookies: $CHANNEL_ERRORS"
-          echo "Errores en fase con cookies o fase sin autenticación: $COOKIE_ERRORS"
+          echo "=================================="
+
+          echo "Canales procesados sin cookies: $CHANNEL_COUNT"
+          echo "Canales con errores iniciales: $FAILED_CHANNEL_COUNT"
+          echo "Canales reintentados con cookies: $COOKIE_RETRIED_COUNT"
+          echo "Reintentos sin errores detectados: $COOKIE_CLEAN_COUNT"
+          echo "Canales con errores sin resolver: $UNRESOLVED_CHANNEL_COUNT"
           echo "Errores finales: $DOWNLOAD_ERRORS"
 
-          # No se detiene el workflow aquí: primero se subirán
-          # los vídeos descargados y se actualizará el historial.
+          # Resumen visible en GitHub Actions.
+          {
+            echo "### Resumen de descargas"
+            echo
+            echo "| Métrica | Resultado |"
+            echo "|---|---:|"
+            echo "| Canales procesados | $CHANNEL_COUNT |"
+            echo "| Errores iniciales | $FAILED_CHANNEL_COUNT |"
+            echo "| Reintentos con cookies | $COOKIE_RETRIED_COUNT |"
+            echo "| Reintentos sin errores detectados | $COOKIE_CLEAN_COUNT |"
+            echo "| Canales sin resolver | $UNRESOLVED_CHANNEL_COUNT |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # ========================
-      # SUBIR VIDEOS
-      # ========================
+          echo "Etapa de descargas finalizada."
+
+          # No detener el workflow por errores individuales.
+          # Primero se subirán los vídeos que se descargaron bien.
+
+      # ========================================================
+      # 9. SUBIR VÍDEOS A GOOGLE DRIVE
+      # ========================================================
+      #
+      # Se suben los vídeos descargados correctamente,
+      # aunque algunos canales no hayan podido recuperarse.
+      #
       - name: Upload videos to Google Drive
         shell: bash
         run: |
@@ -352,7 +648,10 @@ jobs:
           REMOTE="gdrive:YouTubeArchive"
 
           if find downloads -type f -print -quit | grep -q .; then
+
+            echo "=================================="
             echo "Subiendo vídeos a Google Drive..."
+            echo "=================================="
 
             rclone copy downloads/ "$REMOTE/" \
               --transfers 3 \
@@ -364,14 +663,21 @@ jobs:
               --retries-sleep 10s \
               --log-level INFO
 
-            echo "Transferencia completada."
+            echo "Transferencia completada correctamente."
+
           else
+
             echo "No hay vídeos nuevos para subir."
+
           fi
 
-      # ========================
-      # ACTUALIZAR HISTORIAL
-      # ========================
+      # ========================================================
+      # 10. RESPALDAR Y ACTUALIZAR HISTORIAL
+      # ========================================================
+      #
+      # Solo se actualiza el historial remoto después de
+      # que la transferencia de vídeos haya terminado bien.
+      #
       - name: Backup and upload archive
         shell: bash
         env:
@@ -381,13 +687,20 @@ jobs:
 
           REMOTE="gdrive:YouTubeArchive"
 
+          # Comprobar si el historial cambió.
           if cmp -s archive.before.txt archive.txt; then
+
             echo "No hay cambios en archive.txt."
             exit 0
+
           fi
 
-          # Respaldar el historial anterior antes de sustituirlo.
+          # ----------------------------------------------------
+          # CREAR COPIA DE SEGURIDAD
+          # ----------------------------------------------------
+
           if [[ "$ARCHIVE_EXISTED" == "true" ]]; then
+
             BACKUP_NAME="archive-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.txt"
 
             rclone copyto \
@@ -395,55 +708,105 @@ jobs:
               "$REMOTE/archive-backups/$BACKUP_NAME"
 
             echo "Copia de seguridad creada: $BACKUP_NAME"
+
           fi
 
-          # Este paso solo se ejecuta si la subida de vídeos
-          # terminó correctamente.
+          # ----------------------------------------------------
+          # ACTUALIZAR HISTORIAL REMOTO
+          # ----------------------------------------------------
+
           rclone copyto archive.txt "$REMOTE/archive.txt"
 
-          # Verificar que el contenido remoto sea idéntico.
+          # ----------------------------------------------------
+          # VERIFICAR INTEGRIDAD
+          # ----------------------------------------------------
+
           rclone cat "$REMOTE/archive.txt" | cmp - archive.txt
 
-          echo "Historial actualizado y verificado."
+          echo "Historial actualizado y verificado correctamente."
 
-      
-      # ========================
-      # INFORME FINAL
-      # ========================
+      # ========================================================
+      # 11. INFORME FINAL
+      # ========================================================
+      #
+      # always() permite ejecutar este paso incluso si alguna
+      # etapa anterior falla.
+      #
       - name: Report download status
         if: always()
         shell: bash
         env:
           DOWNLOAD_ERRORS: ${{ steps.download.outputs.download_errors }}
+          CHANNELS_PROCESSED: ${{ steps.download.outputs.channels_processed }}
+          FIRST_PASS_FAILED: ${{ steps.download.outputs.first_pass_failed }}
+          COOKIE_RETRIED: ${{ steps.download.outputs.cookie_retried }}
+          COOKIE_CLEAN: ${{ steps.download.outputs.cookie_clean }}
+          UNRESOLVED_CHANNELS: ${{ steps.download.outputs.unresolved_channels }}
         run: |
           set -euo pipefail
 
           echo "=================================="
-          echo "YouTube Archive HYBRID"
+          echo "===== YOUTUBE ARCHIVE HYBRID ====="
+          echo "=================================="
+
           echo "Run ID: ${GITHUB_RUN_ID}"
+          echo
+
+          echo "Canales procesados: ${CHANNELS_PROCESSED:-0}"
+          echo "Errores del primer intento: ${FIRST_PASS_FAILED:-0}"
+          echo "Canales reintentados con cookies: ${COOKIE_RETRIED:-0}"
+          echo "Reintentos sin errores detectados: ${COOKIE_CLEAN:-0}"
+          echo "Canales sin resolver: ${UNRESOLVED_CHANNELS:-0}"
+
           echo "=================================="
 
           if [[ "${DOWNLOAD_ERRORS:-}" == "1" ]]; then
-            echo "::warning::Hubo errores en una o más fases de descarga."
-            echo "Los vídeos descargados correctamente se procesaron por separado."
-            echo "Las incidencias de descarga no impedirán finalizar correctamente el proceso."
+
+            echo "::warning::Hay canales con errores sin resolver."
+            echo "Los vídeos descargados correctamente fueron procesados."
+
+          elif [[ -z "${DOWNLOAD_ERRORS:-}" ]]; then
+
+            echo "::warning::La etapa de descargas no generó un resultado."
+
           else
-            echo "Todas las fases de descarga terminaron sin errores reportados."
+
+            echo "No se detectaron errores pendientes de descarga."
+
           fi
 
           echo "=================================="
           echo "PROCESO FINALIZADO"
           echo "=================================="
 
+          # Los errores de descarga se informan sin detener
+          # este paso. Los errores de subida o de historial
+          # sí provocan el fallo de sus respectivos pasos.
+
           exit 0
 
-      # ========================
-      # LIMPIEZA DE CREDENCIALES
-      # ========================
-      - name: Cleanup cookies
+      # ========================================================
+      # 12. LIMPIEZA
+      # ========================================================
+      #
+      # Se ejecuta incluso cuando el workflow presenta errores.
+      #
+      - name: Cleanup cookies and temporary files
         if: always()
         shell: bash
         run: |
+          set -euo pipefail
+
+          # Eliminar archivo de cookies.
           rm -f "$RUNNER_TEMP/youtube-cookies.txt"
+
+          # Eliminar lista de canales fallidos.
+          rm -f "$RUNNER_TEMP/failed-youtube-channels.txt"
+
+          # Eliminar registros temporales de yt-dlp.
+          rm -f "$RUNNER_TEMP"/yt-dlp-channel.*
+
+          # Eliminar posibles archivos auxiliares.
           rm -f cookies.txt
-          echo "Archivos locales de cookies eliminados."
+
+          echo "Cookies y archivos temporales eliminados."
